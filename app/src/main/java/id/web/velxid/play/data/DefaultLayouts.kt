@@ -2,6 +2,20 @@ package id.web.velxid.play.data
 
 object DefaultLayouts {
 
+    const val LAYOUT_SCHEMA_VERSION = 2
+
+    private val LEGACY_HOTBAR_IDS = setOf(
+        "mc_slot_4", "mc_slot_5", "mc_slot_6", "mc_slot_7", "mc_slot_8", "mc_slot_9"
+    )
+
+    fun isLegacyMinecraftLayout(controls: List<ControlItem>, storedVersion: Int): Boolean {
+        if (storedVersion >= LAYOUT_SCHEMA_VERSION) return false
+        val bottomCount = controls.count { item ->
+            item.id in LEGACY_HOTBAR_IDS && item.y >= 0.85f
+        }
+        return bottomCount >= 3
+    }
+
     fun forGame(game: GameType): List<ControlItem> = when (game) {
         GameType.MINECRAFT -> minecraft()
         GameType.ROBLOX -> roblox()
@@ -13,8 +27,8 @@ object DefaultLayouts {
                 id = "mc_joy",
                 label = "WASD",
                 kind = ControlKind.JOYSTICK,
-                x = 0.13f,
-                y = 0.72f,
+                x = 0.12f,
+                y = 0.74f,
                 widthDp = 128f,
                 heightDp = 128f,
                 alpha = 0.72f,
@@ -23,8 +37,8 @@ object DefaultLayouts {
             ControlItem(
                 id = "mc_esc",
                 label = "ESC",
-                x = 0.055f,
-                y = 0.16f,
+                x = 0.06f,
+                y = 0.18f,
                 widthDp = 50f,
                 heightDp = 36f,
                 action = ControlAction.Key(X11Keysyms.ESCAPE, "ESC")
@@ -32,8 +46,8 @@ object DefaultLayouts {
             ControlItem(
                 id = "mc_f5",
                 label = "F5",
-                x = 0.125f,
-                y = 0.16f,
+                x = 0.14f,
+                y = 0.18f,
                 widthDp = 44f,
                 heightDp = 36f,
                 action = ControlAction.Key(X11Keysyms.F5, "F5")
@@ -51,7 +65,7 @@ object DefaultLayouts {
             ControlItem(
                 id = "mc_shift",
                 label = "SHIFT",
-                x = 0.165f,
+                x = 0.16f,
                 y = 0.44f,
                 widthDp = 58f,
                 heightDp = 38f,
@@ -61,10 +75,10 @@ object DefaultLayouts {
             ControlItem(
                 id = "mc_inv",
                 label = "INV",
-                x = 0.87f,
+                x = 0.86f,
                 y = 0.18f,
                 widthDp = 50f,
-                heightDp = 38f,
+                heightDp = 36f,
                 action = ControlAction.Key('e'.code, "E")
             ),
             ControlItem(
@@ -73,14 +87,14 @@ object DefaultLayouts {
                 x = 0.94f,
                 y = 0.18f,
                 widthDp = 44f,
-                heightDp = 38f,
+                heightDp = 36f,
                 action = ControlAction.Key('q'.code, "Q")
             ),
             ControlItem(
                 id = "mc_hit",
                 label = "HIT",
                 x = 0.82f,
-                y = 0.56f,
+                y = 0.52f,
                 widthDp = 62f,
                 heightDp = 54f,
                 action = ControlAction.Mouse(X11Keysyms.MOUSE_LMB, "LMB")
@@ -89,7 +103,7 @@ object DefaultLayouts {
                 id = "mc_use",
                 label = "USE",
                 x = 0.92f,
-                y = 0.56f,
+                y = 0.52f,
                 widthDp = 62f,
                 heightDp = 54f,
                 action = ControlAction.Mouse(X11Keysyms.MOUSE_RMB, "RMB")
@@ -105,18 +119,19 @@ object DefaultLayouts {
             )
         )
 
-        val startX = 0.28f
-        val stepX = 0.055f
+        val startX = 0.24f
+        val stepX = 0.065f
         for (i in 1..9) {
             items.add(
                 ControlItem(
                     id = "mc_slot_$i",
                     label = i.toString(),
                     x = startX + (i - 1) * stepX,
-                    y = 0.91f,
+                    y = 0.18f,
+                    scale = 0.80f,
                     widthDp = 36f,
                     heightDp = 34f,
-                    alpha = 0.65f,
+                    alpha = 0.68f,
                     action = ControlAction.Key(('0'.code + i), i.toString())
                 )
             )

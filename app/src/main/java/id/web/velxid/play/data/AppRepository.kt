@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -31,6 +32,7 @@ class AppRepository(private val context: Context) {
         val PROFILES = stringPreferencesKey("server_profiles_json")
         val SETTINGS = stringPreferencesKey("app_settings_json")
         val LAYOUT_MC = stringPreferencesKey("layout_minecraft_json")
+        val LAYOUT_MC_VERSION = intPreferencesKey("layout_minecraft_version")
         val LAYOUT_RBX = stringPreferencesKey("layout_roblox_json")
     }
 
@@ -55,10 +57,18 @@ class AppRepository(private val context: Context) {
     fun layoutFor(game: GameType): Flow<List<ControlItem>> = safePrefs.map { prefs ->
         val key = layoutKey(game)
         val raw = prefs[key] ?: return@map DefaultLayouts.forGame(game)
-        runCatching { json.decodeFromString<List<ControlItem>>(raw) }
+        val parsed = runCatching { json.decodeFromString<List<ControlItem>>(raw) }
             .getOrNull()
             ?.takeIf { it.isNotEmpty() }
-            ?: DefaultLayouts.forGame(game)
+            ?: return@map DefaultLayouts.forGame(game)
+
+        if (game == GameType.MINECRAFT) {
+            val storedVersion = prefs[Keys.LAYOUT_MC_VERSION] ?: 1
+            if (DefaultLayouts.isLegacyMinecraftLayout(parsed, storedVersion)) {
+                return@map DefaultLayouts.forGame(GameType.MINECRAFT)
+            }
+        }
+        parsed
     }
 
     suspend fun upsertProfile(profile: ServerProfile) {
@@ -96,12 +106,18 @@ class AppRepository(private val context: Context) {
     suspend fun saveLayout(game: GameType, controls: List<ControlItem>) {
         context.velxidDataStore.edit { prefs ->
             prefs[layoutKey(game)] = json.encodeToString(controls)
+            if (game == GameType.MINECRAFT) {
+                prefs[Keys.LAYOUT_MC_VERSION] = DefaultLayouts.LAYOUT_SCHEMA_VERSION
+            }
         }
     }
 
     suspend fun resetLayout(game: GameType) {
         context.velxidDataStore.edit { prefs ->
             prefs.remove(layoutKey(game))
+            if (game == GameType.MINECRAFT) {
+                prefs[Keys.LAYOUT_MC_VERSION] = DefaultLayouts.LAYOUT_SCHEMA_VERSION
+            }
         }
     }
 
