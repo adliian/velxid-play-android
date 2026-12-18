@@ -101,5 +101,58 @@ class DefaultLayoutsTest {
         assertEquals(GameType.MINECRAFT, parsed.game)
         assertEquals(1, parsed.controls.size)
         assertEquals("mc_slot_1", parsed.controls.first().id)
+        assertFalse(parsed.controls.first().isCustom)
+    }
+
+    @Test
+    fun defaultQualityPresetUsesLowZlibCompressionAndSharpMidQuality() {
+        val defaultQuality = AppSettings().defaultQuality
+        assertEquals(QualityPreset.BALANCED, defaultQuality)
+        assertTrue(defaultQuality.compressLevel in 0..1)
+        assertTrue(defaultQuality.qualityLevel in 4..5)
+        assertTrue(QualityPreset.FAST.compressLevel in 0..1)
+    }
+
+    @Test
+    fun addAndRemoveCustomButtonsMaintainUniqueIdsAndSafePositions() {
+        val initial = DefaultLayouts.forGame(GameType.MINECRAFT)
+        val f3Action = ControlAction.Key(X11Keysyms.F3, "F3")
+        val dropAction = ControlAction.Key('q'.code, "Q")
+
+        val btn1 = DefaultLayouts.createCustomButton(
+            existing = initial,
+            action = f3Action,
+            rawLabel = "   ",
+            latch = false
+        )
+        assertEquals("F3", btn1.label)
+        assertTrue(btn1.isCustom)
+        assertTrue(btn1.x in 0.20f..0.80f)
+        assertTrue(btn1.y in 0.25f..0.75f)
+        assertFalse(btn1.latch)
+
+        val withOne = DefaultLayouts.addCustomControl(initial, btn1)
+        assertEquals(initial.size + 1, withOne.size)
+
+        val btn2 = DefaultLayouts.createCustomButton(
+            existing = withOne,
+            action = dropAction,
+            rawLabel = "DROP_SUPER_LONG_LABEL",
+            latch = true,
+            id = btn1.id // duplicate should be rejected and regenerated
+        )
+        assertEquals(12, btn2.label.length)
+        assertEquals("DROP_SUPER_L", btn2.label)
+        assertTrue(btn2.latch)
+        assertTrue(btn2.id != btn1.id)
+        assertFalse(btn2.x == btn1.x && btn2.y == btn1.y)
+
+        val withTwo = DefaultLayouts.addCustomControl(withOne, btn2)
+        assertEquals(initial.size + 2, withTwo.size)
+
+        val afterRemove = DefaultLayouts.removeControl(withTwo, btn1.id)
+        assertEquals(initial.size + 1, afterRemove.size)
+        assertFalse(afterRemove.any { it.id == btn1.id })
+        assertTrue(afterRemove.any { it.id == btn2.id })
     }
 }

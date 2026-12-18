@@ -1,5 +1,8 @@
 package id.web.velxid.play.data
 
+import java.util.UUID
+import kotlin.math.abs
+
 object DefaultLayouts {
 
     const val LAYOUT_SCHEMA_VERSION = 2
@@ -19,6 +22,87 @@ object DefaultLayouts {
     fun forGame(game: GameType): List<ControlItem> = when (game) {
         GameType.MINECRAFT -> minecraft()
         GameType.ROBLOX -> roblox()
+    }
+
+    fun createCustomButton(
+        existing: List<ControlItem>,
+        action: ControlAction,
+        rawLabel: String,
+        latch: Boolean = false,
+        id: String? = null
+    ): ControlItem {
+        val existingIds = existing.mapTo(HashSet()) { it.id }
+        var resolvedId = id?.takeIf { it.isNotBlank() && it !in existingIds }
+        while (resolvedId == null) {
+            val candidate = "custom_${UUID.randomUUID().toString().take(8)}"
+            if (candidate !in existingIds) {
+                resolvedId = candidate
+            }
+        }
+        val cleanLabel = rawLabel.trim().ifEmpty { action.label }.take(12)
+        val widthDp = when {
+            cleanLabel.length <= 2 -> 48f
+            cleanLabel.length <= 4 -> 54f
+            cleanLabel.length <= 6 -> 62f
+            else -> 74f
+        }
+        val (safeX, safeY) = findSafeCenterPosition(existing)
+        return ControlItem(
+            id = resolvedId,
+            label = cleanLabel,
+            kind = ControlKind.BUTTON,
+            x = safeX,
+            y = safeY,
+            scale = 1.0f,
+            alpha = 0.78f,
+            visible = true,
+            latch = latch,
+            widthDp = widthDp,
+            heightDp = 42f,
+            action = action,
+            isCustom = true
+        )
+    }
+
+    fun addCustomControl(controls: List<ControlItem>, item: ControlItem): List<ControlItem> {
+        if (controls.any { it.id == item.id }) {
+            return controls.map { if (it.id == item.id) item else it }
+        }
+        return controls + item
+    }
+
+    fun removeControl(controls: List<ControlItem>, id: String): List<ControlItem> {
+        return controls.filterNot { it.id == id }
+    }
+
+    private fun findSafeCenterPosition(existing: List<ControlItem>): Pair<Float, Float> {
+        val candidates = listOf(
+            0.50f to 0.50f,
+            0.42f to 0.50f,
+            0.58f to 0.50f,
+            0.50f to 0.40f,
+            0.50f to 0.60f,
+            0.34f to 0.50f,
+            0.66f to 0.50f,
+            0.42f to 0.40f,
+            0.58f to 0.40f,
+            0.42f to 0.60f,
+            0.58f to 0.60f,
+            0.50f to 0.30f,
+            0.50f to 0.70f,
+            0.34f to 0.40f,
+            0.66f to 0.40f,
+            0.34f to 0.60f,
+            0.66f to 0.60f
+        )
+        for ((cx, cy) in candidates) {
+            val occupied = existing.any { item ->
+                abs(item.x - cx) < 0.055f && abs(item.y - cy) < 0.08f
+            }
+            if (!occupied) return cx to cy
+        }
+        val offset = ((existing.size % 5) - 2) * 0.03f
+        return (0.50f + offset).coerceIn(0.20f, 0.80f) to 0.50f
     }
 
     private fun minecraft(): List<ControlItem> {

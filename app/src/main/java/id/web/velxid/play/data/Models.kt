@@ -16,9 +16,9 @@ enum class QualityPreset(
     val qualityLevel: Int,
     val compressLevel: Int
 ) {
-    FAST("Cepat", qualityLevel = 2, compressLevel = 1),
-    BALANCED("Seimbang", qualityLevel = 5, compressLevel = 3),
-    SHARP("Jernih", qualityLevel = 8, compressLevel = 5)
+    FAST("Cepat", qualityLevel = 2, compressLevel = 0),
+    BALANCED("Seimbang", qualityLevel = 5, compressLevel = 1),
+    SHARP("Jernih", qualityLevel = 8, compressLevel = 2)
 }
 
 @Serializable
@@ -70,7 +70,8 @@ data class ControlItem(
     val latch: Boolean = false,
     val widthDp: Float = 52f,
     val heightDp: Float = 48f,
-    val action: ControlAction
+    val action: ControlAction,
+    val isCustom: Boolean = false
 )
 
 @Serializable

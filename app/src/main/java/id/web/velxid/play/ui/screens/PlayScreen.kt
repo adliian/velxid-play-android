@@ -111,6 +111,7 @@ import id.web.velxid.play.ui.theme.VelxidColors
 import id.web.velxid.play.vnc.RfbClient
 import id.web.velxid.play.vnc.RfbState
 import id.web.velxid.play.vnc.RfbStats
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -118,6 +119,8 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 private data class TapRing(val id: Long, val position: Offset)
+
+private const val MIN_KEY_HOLD_MS = 50L
 
 @Composable
 fun PlayScreen(
@@ -458,7 +461,7 @@ fun PlayScreen(
                 onSendKey = { keysym ->
                     scope.launch {
                         client.sendKeyEvent(keysym, true)
-                        delay(20L)
+                        delay(MIN_KEY_HOLD_MS)
                         client.sendKeyEvent(keysym, false)
                     }
                 },
@@ -543,12 +546,20 @@ private fun LiveButton(
 ) {
     var pressed by remember { mutableStateOf(false) }
     var latched by remember { mutableStateOf(false) }
+    var sentDown by remember { mutableStateOf(false) }
+    var releaseJob by remember { mutableStateOf<Job?>(null) }
+    val scope = rememberCoroutineScope()
     val onStateChangeRef = rememberUpdatedState(onStateChange)
     val onHapticRef = rememberUpdatedState(onHaptic)
 
-    DisposableEffect(item.id) {
+    DisposableEffect(item.id, item.latch) {
         onDispose {
-            if (pressed || latched) {
+            releaseJob?.cancel()
+            releaseJob = null
+            if (sentDown || pressed || latched) {
+                sentDown = false
+                pressed = false
+                latched = false
                 onStateChangeRef.value(false)
             }
         }
@@ -562,12 +573,26 @@ private fun LiveButton(
                 val down = awaitFirstDown(requireUnconsumed = false)
                 down.consume()
                 onHapticRef.value()
+                var downAtMs = 0L
                 if (item.latch) {
+                    releaseJob?.cancel()
+                    releaseJob = null
                     val next = !latched
                     latched = next
+                    sentDown = next
                     onStateChangeRef.value(next)
                 } else {
+                    if (releaseJob != null) {
+                        releaseJob?.cancel()
+                        releaseJob = null
+                        if (sentDown) {
+                            sentDown = false
+                            onStateChangeRef.value(false)
+                        }
+                    }
+                    downAtMs = SystemClock.uptimeMillis()
                     pressed = true
+                    sentDown = true
                     onStateChangeRef.value(true)
                 }
                 val pid = down.id
@@ -582,7 +607,22 @@ private fun LiveButton(
                 }
                 if (!item.latch) {
                     pressed = false
-                    onStateChangeRef.value(false)
+                    val elapsed = SystemClock.uptimeMillis() - downAtMs
+                    val remaining = MIN_KEY_HOLD_MS - elapsed
+                    if (remaining > 0L) {
+                        releaseJob?.cancel()
+                        releaseJob = scope.launch {
+                            delay(remaining)
+                            if (sentDown) {
+                                sentDown = false
+                                onStateChangeRef.value(false)
+                            }
+                            releaseJob = null
+                        }
+                    } else if (sentDown) {
+                        sentDown = false
+                        onStateChangeRef.value(false)
+                    }
                 }
             }
         }

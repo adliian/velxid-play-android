@@ -62,18 +62,25 @@ class RfbClient {
         const val SEC_NONE = 1
         const val SEC_VNC_AUTH = 2
 
-        const val ENC_RAW = 0
-        const val ENC_COPYRECT = 1
-        const val ENC_ZLIB = 6
-        const val ENC_TIGHT = 7
-        const val ENC_DESKTOP_SIZE = -223
-        const val ENC_COMPRESS_BASE = -256
-        const val ENC_QUALITY_BASE = -32
+        const val ENC_RAW = RfbProtocol.ENC_RAW
+        const val ENC_COPYRECT = RfbProtocol.ENC_COPYRECT
+        const val ENC_ZLIB = RfbProtocol.ENC_ZLIB
+        const val ENC_TIGHT = RfbProtocol.ENC_TIGHT
+        const val ENC_DESKTOP_SIZE = RfbProtocol.ENC_DESKTOP_SIZE
+        const val ENC_COMPRESS_BASE = RfbProtocol.ENC_COMPRESS_BASE
+        const val ENC_QUALITY_BASE = RfbProtocol.ENC_QUALITY_BASE
+        const val ENC_FENCE = RfbProtocol.ENC_FENCE
+        const val ENC_CONTINUOUS_UPDATES = RfbProtocol.ENC_CONTINUOUS_UPDATES
 
-        const val MSG_FRAMEBUFFER_UPDATE = 0
-        const val MSG_SET_COLOUR_MAP = 1
-        const val MSG_BELL = 2
-        const val MSG_SERVER_CUT_TEXT = 3
+        const val MSG_FRAMEBUFFER_UPDATE = RfbProtocol.MSG_FRAMEBUFFER_UPDATE
+        const val MSG_SET_COLOUR_MAP = RfbProtocol.MSG_SET_COLOUR_MAP
+        const val MSG_BELL = RfbProtocol.MSG_BELL
+        const val MSG_SERVER_CUT_TEXT = RfbProtocol.MSG_SERVER_CUT_TEXT
+        const val MSG_END_OF_CONTINUOUS_UPDATES = RfbProtocol.MSG_END_OF_CONTINUOUS_UPDATES
+        const val MSG_FENCE = RfbProtocol.MSG_FENCE
+
+        const val PROBE_INTERVAL_MS = 2000L
+        const val PROBE_STALE_TIMEOUT_MS = 10_000L
     }
 
     private val okHttp = OkHttpClient.Builder()
@@ -94,6 +101,7 @@ class RfbClient {
 
     private val sendLock = Any()
     private val bitmapLock = Any()
+    private val decodeLock = Any()
     private val surfaceLock = Any()
     private val inputLock = Any()
 
@@ -111,6 +119,7 @@ class RfbClient {
 
     @Volatile
     private var framebuffer: Bitmap? = null
+    private var framebufferCanvas: Canvas? = null
 
     @Volatile
     private var fbWidth = 0
@@ -123,6 +132,8 @@ class RfbClient {
 
     private val connected = AtomicBoolean(false)
     private val userClosing = AtomicBoolean(false)
+    private val continuousUpdatesSupported = AtomicBoolean(false)
+    private val continuousUpdatesActive = AtomicBoolean(false)
     private val heldKeys = HashSet<Int>()
     private var currentButtonMask = 0
     private var lastPointerX = 0
@@ -140,6 +151,13 @@ class RfbClient {
 
     private var zlibInflater = Inflater()
     private var tightInflaters = Array(4) { Inflater() }
+    private var tightJpegBuffer = ByteArray(0)
+    private var tightJpegScratch: Bitmap? = null
+    private val tightJpegOptions = BitmapFactory.Options().apply {
+        inMutable = true
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+        inSampleSize = 1
+    }
 
     fun attachSurface(holder: SurfaceHolder) {
         synchronized(surfaceLock) {
@@ -232,6 +250,9 @@ class RfbClient {
                 openFailure.get()?.let { throw IOException(it) }
 
                 resetInflaters()
+                continuousUpdatesSupported.set(false)
+                continuousUpdatesActive.set(false)
+                pendingProbeSentAt.set(0L)
                 performHandshake(binaryStream, password)
                 sendSetPixelFormat()
                 sendSetEncodings(quality)
@@ -250,6 +271,9 @@ class RfbClient {
                 }
             } finally {
                 connected.set(false)
+                continuousUpdatesSupported.set(false)
+                continuousUpdatesActive.set(false)
+                pendingProbeSentAt.set(0L)
                 probeJob?.cancel()
                 ws.close(1000, "bye")
                 binaryStream.close("Sesi berakhir")
@@ -267,7 +291,13 @@ class RfbClient {
     fun destroy() {
         disconnectInternal(notifyState = false)
         scope.cancel()
+        synchronized(decodeLock) {
+            tightJpegScratch?.recycle()
+            tightJpegScratch = null
+            tightJpegOptions.inBitmap = null
+        }
         synchronized(bitmapLock) {
+            framebufferCanvas = null
             framebuffer?.recycle()
             framebuffer = null
         }
@@ -282,6 +312,9 @@ class RfbClient {
             runCatching { releaseAllInputs() }
         }
         connected.set(false)
+        continuousUpdatesSupported.set(false)
+        continuousUpdatesActive.set(false)
+        pendingProbeSentAt.set(0L)
         probeJob?.cancel()
         probeJob = null
         stream?.close("Diputuskan pengguna")
@@ -303,10 +336,18 @@ class RfbClient {
         probeJob?.cancel()
         probeJob = scope.launch {
             while (isActive && connected.get()) {
-                delay(2000)
-                if (fbWidth > 0 && fbHeight > 0 && pendingProbeSentAt.get() == 0L) {
-                    pendingProbeSentAt.set(SystemClock.elapsedRealtime())
-                    sendFramebufferUpdateRequest(incremental = false, 0, 0, 1, 1)
+                delay(PROBE_INTERVAL_MS)
+                val now = SystemClock.elapsedRealtime()
+                val existing = pendingProbeSentAt.get()
+                if (existing > 0L && now - existing > PROBE_STALE_TIMEOUT_MS) {
+                    pendingProbeSentAt.compareAndSet(existing, 0L)
+                }
+                if (fbWidth > 0 && fbHeight > 0 && pendingProbeSentAt.compareAndSet(0L, now)) {
+                    if (continuousUpdatesActive.get()) {
+                        sendFence(RfbProtocol.FENCE_FLAG_REQUEST)
+                    } else {
+                        sendFramebufferUpdateRequest(incremental = false, 0, 0, 1, 1)
+                    }
                 }
             }
         }
@@ -391,22 +432,26 @@ class RfbClient {
     }
 
     private fun sendSetEncodings(quality: QualityPreset) {
-        val encodings = intArrayOf(
-            ENC_TIGHT,
-            ENC_ZLIB,
-            ENC_COPYRECT,
-            ENC_RAW,
-            ENC_DESKTOP_SIZE,
-            ENC_COMPRESS_BASE + quality.compressLevel.coerceIn(0, 9),
-            ENC_QUALITY_BASE + quality.qualityLevel.coerceIn(0, 9)
+        val encodings = RfbProtocol.buildEncodingsList(
+            compressLevel = quality.compressLevel,
+            qualityLevel = quality.qualityLevel
         )
-        val msg = ByteArray(4 + encodings.size * 4)
-        msg[0] = 2 // SetEncodings
-        writeU16(msg, 2, encodings.size)
-        for (i in encodings.indices) {
-            writeS32(msg, 4 + i * 4, encodings[i])
-        }
-        sendRaw(msg)
+        sendRaw(RfbProtocol.encodeSetEncodings(encodings))
+    }
+
+    private fun sendEnableContinuousUpdates(
+        enable: Boolean,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int
+    ) {
+        if (w <= 0 || h <= 0) return
+        sendRaw(RfbProtocol.encodeEnableContinuousUpdates(enable, x, y, w, h))
+    }
+
+    private fun sendFence(flags: Int, payload: ByteArray = ByteArray(0)) {
+        sendRaw(RfbProtocol.encodeFence(flags, payload))
     }
 
     private fun sendFramebufferUpdateRequest(
@@ -457,13 +502,25 @@ class RfbClient {
                     }
                     recordFrameMetrics()
                     renderToSurface()
-                    sendFramebufferUpdateRequest(
-                        incremental = !resized,
-                        x = 0,
-                        y = 0,
-                        w = fbWidth,
-                        h = fbHeight
-                    )
+                    if (continuousUpdatesActive.get()) {
+                        if (resized) {
+                            sendEnableContinuousUpdates(
+                                enable = true,
+                                x = 0,
+                                y = 0,
+                                w = fbWidth,
+                                h = fbHeight
+                            )
+                        }
+                    } else {
+                        sendFramebufferUpdateRequest(
+                            incremental = !resized,
+                            x = 0,
+                            y = 0,
+                            w = fbWidth,
+                            h = fbHeight
+                        )
+                    }
                 }
 
                 MSG_SET_COLOUR_MAP -> {
@@ -480,6 +537,41 @@ class RfbClient {
                     input.skip(len)
                 }
 
+                MSG_END_OF_CONTINUOUS_UPDATES -> {
+                    continuousUpdatesSupported.set(true)
+                    if (fbWidth > 0 && fbHeight > 0) {
+                        sendEnableContinuousUpdates(
+                            enable = true,
+                            x = 0,
+                            y = 0,
+                            w = fbWidth,
+                            h = fbHeight
+                        )
+                        continuousUpdatesActive.set(true)
+                    }
+                }
+
+                MSG_FENCE -> {
+                    val fence = RfbProtocol.readFenceBody(input)
+                    if (fence.isRequest) {
+                        sendFence(fence.replyFlags, fence.payload)
+                    } else {
+                        val probeStart = pendingProbeSentAt.getAndSet(0L)
+                        if (probeStart > 0L) {
+                            val rtt = (SystemClock.elapsedRealtime() - probeStart)
+                                .coerceIn(1L, 9999L)
+                                .toInt()
+                            lastRttMs = rtt
+                            val cur = _stats.value
+                            _stats.value = cur.copy(
+                                rttMs = rtt,
+                                width = fbWidth,
+                                height = fbHeight
+                            )
+                        }
+                    }
+                }
+
                 else -> throw IOException("Tipe pesan RFB tidak dikenal: $msgType")
             }
         }
@@ -487,9 +579,11 @@ class RfbClient {
 
     private fun recordFrameMetrics() {
         val now = SystemClock.elapsedRealtime()
-        val probeStart = pendingProbeSentAt.getAndSet(0L)
-        if (probeStart > 0L) {
-            lastRttMs = (now - probeStart).coerceIn(1L, 9999L).toInt()
+        if (!continuousUpdatesActive.get()) {
+            val probeStart = pendingProbeSentAt.getAndSet(0L)
+            if (probeStart > 0L) {
+                lastRttMs = (now - probeStart).coerceIn(1L, 9999L).toInt()
+            }
         }
         synchronized(frameTimestamps) {
             frameTimestamps.addLast(now)
@@ -515,6 +609,7 @@ class RfbClient {
             val next = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
             next.eraseColor(Color.BLACK)
             framebuffer = next
+            framebufferCanvas = Canvas(next)
             existing?.recycle()
         }
         fbWidth = safeW
@@ -567,26 +662,52 @@ class RfbClient {
                     (rgb[2].toInt() and 0xFF)
                 synchronized(bitmapLock) {
                     val bmp = framebuffer ?: return
+                    val canvas = framebufferCanvas ?: Canvas(bmp).also { framebufferCanvas = it }
                     if (w <= 0 || h <= 0 || x >= bmp.width || y >= bmp.height) return
                     val cw = minOf(w, bmp.width - x)
                     val ch = minOf(h, bmp.height - y)
-                    val c = Canvas(bmp)
                     fillPaint.color = color
-                    c.drawRect(x.toFloat(), y.toFloat(), (x + cw).toFloat(), (y + ch).toFloat(), fillPaint)
+                    canvas.drawRect(x.toFloat(), y.toFloat(), (x + cw).toFloat(), (y + ch).toFloat(), fillPaint)
                 }
             }
 
             sub == 0x09 || sub == 0x0A -> {
                 val len = input.readCompactLength()
-                val encoded = input.readBytes(len)
-                val decoded = BitmapFactory.decodeByteArray(encoded, 0, encoded.size) ?: return
-                try {
-                    synchronized(bitmapLock) {
-                        val bmp = framebuffer ?: return
-                        Canvas(bmp).drawBitmap(decoded, x.toFloat(), y.toFloat(), null)
+                if (len <= 0) return
+                var buf = tightJpegBuffer
+                if (buf.size < len) {
+                    buf = ByteArray(maxOf(len, buf.size * 2, 16 * 1024))
+                    tightJpegBuffer = buf
+                }
+                input.readExact(buf, 0, len)
+
+                synchronized(decodeLock) {
+                    val neededBytes = w.toLong() * h.toLong() * 4L
+                    val reusable = tightJpegScratch?.takeIf {
+                        !it.isRecycled && it.isMutable && neededBytes in 1L..it.allocationByteCount.toLong()
                     }
-                } finally {
-                    decoded.recycle()
+                    tightJpegOptions.inBitmap = reusable
+                    val decoded = try {
+                        BitmapFactory.decodeByteArray(buf, 0, len, tightJpegOptions)
+                    } catch (_: IllegalArgumentException) {
+                        tightJpegOptions.inBitmap = null
+                        BitmapFactory.decodeByteArray(buf, 0, len, tightJpegOptions)
+                    } ?: return
+
+                    if (decoded !== tightJpegScratch && decoded.isMutable && neededBytes > 0L) {
+                        tightJpegScratch?.recycle()
+                        tightJpegScratch = decoded
+                    }
+                    synchronized(bitmapLock) {
+                        val bmp = framebuffer
+                        if (bmp != null) {
+                            val canvas = framebufferCanvas ?: Canvas(bmp).also { framebufferCanvas = it }
+                            canvas.drawBitmap(decoded, x.toFloat(), y.toFloat(), null)
+                        }
+                    }
+                    if (decoded !== tightJpegScratch) {
+                        decoded.recycle()
+                    }
                 }
             }
 
@@ -931,14 +1052,10 @@ class RfbClient {
     }
 
     private fun writeU16(buf: ByteArray, offset: Int, value: Int) {
-        buf[offset] = ((value ushr 8) and 0xFF).toByte()
-        buf[offset + 1] = (value and 0xFF).toByte()
+        RfbProtocol.writeU16(buf, offset, value)
     }
 
     private fun writeS32(buf: ByteArray, offset: Int, value: Int) {
-        buf[offset] = ((value ushr 24) and 0xFF).toByte()
-        buf[offset + 1] = ((value ushr 16) and 0xFF).toByte()
-        buf[offset + 2] = ((value ushr 8) and 0xFF).toByte()
-        buf[offset + 3] = (value and 0xFF).toByte()
+        RfbProtocol.writeS32(buf, offset, value)
     }
 }

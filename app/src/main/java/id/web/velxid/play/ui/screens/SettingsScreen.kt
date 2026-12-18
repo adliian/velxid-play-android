@@ -190,7 +190,7 @@ fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     InfoRow("Aplikasi", "VELXID Play")
                     HorizontalDivider(thickness = 1.dp, color = VelxidColors.Border)
-                    InfoRow("Versi", BuildConfig.VERSION_NAME)
+                    InfoRow("Versi", "v${BuildConfig.VERSION_NAME}")
                     HorizontalDivider(thickness = 1.dp, color = VelxidColors.Border)
                     InfoRow("Paket", BuildConfig.APPLICATION_ID)
                     HorizontalDivider(thickness = 1.dp, color = VelxidColors.Border)

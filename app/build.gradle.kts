@@ -13,8 +13,8 @@ android {
         applicationId = "id.web.velxid.play"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 10200
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -22,9 +22,43 @@ android {
         }
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val envKeystore = System.getenv("VELXID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+            val keystoreFile = envKeystore?.let(::file) ?: file("velxid-debug.keystore")
+            if (keystoreFile.exists()) {
+                storeFile = keystoreFile
+                storePassword = System.getenv("VELXID_KEYSTORE_PASSWORD")
+                    ?.takeIf { it.isNotBlank() } ?: "android"
+                keyAlias = System.getenv("VELXID_KEY_ALIAS")
+                    ?.takeIf { it.isNotBlank() } ?: "androiddebugkey"
+                keyPassword = System.getenv("VELXID_KEY_PASSWORD")
+                    ?.takeIf { it.isNotBlank() } ?: "android"
+            }
+        }
+
+        val releasePath = System.getenv("VELXID_RELEASE_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+        if (releasePath != null && file(releasePath).exists()) {
+            create("release") {
+                storeFile = file(releasePath)
+                storePassword = System.getenv("VELXID_RELEASE_KEYSTORE_PASSWORD")
+                    ?: System.getenv("VELXID_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("VELXID_RELEASE_KEY_ALIAS")
+                    ?: System.getenv("VELXID_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("VELXID_RELEASE_KEY_PASSWORD")
+                    ?: System.getenv("VELXID_KEY_PASSWORD") ?: ""
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
+                ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
